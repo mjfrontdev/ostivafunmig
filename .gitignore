@@ -1,0 +1,8 @@
+/vm-build/
+/vm-desktop/
+*.iso
+*.zip
+*.lnk
+*.vmdk
+*.jpg
+*.png
