@@ -69,7 +69,7 @@ To run or make a BIOS-bootable ISO, install the corresponding tools:
   bash TivaFunmig.sh check-boot
   bash TivaFunmig.sh iso
   bash TivaFunmig.sh desktop
-Desktop build tools: sudo apt install debootstrap debian-archive-keyring squashfs-tools
+Desktop build tools: sudo apt install debootstrap debian-archive-keyring squashfs-tools gnupg
 
 Artifacts default to ~/.local/share/tivafunmig. Set TIVAFUNMIG_BUILD_DIR
 to use another location on a Linux filesystem.
@@ -120,8 +120,25 @@ prepare_desktop() (
         x11-xserver-utils libgl1-mesa-dri lightdm lightdm-gtk-greeter \
         xfce4-session xfwm4 xfdesktop4 xfce4-panel xfce4-settings xfconf xfce4-terminal \
         thunar mousepad adwaita-icon-theme fonts-dejavu-core \
-        git python3 python3-venv python3-gi python3-pil gir1.2-gtk-3.0 gcc libc6-dev make libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 fonts-liberation open-vm-tools-desktop gir1.2-gtksource-4 xdg-utils xfce4-appfinder \
-        papirus-icon-theme librsvg2-common firefox-esr network-manager network-manager-gnome xdg-user-dirs
+        git python3 python3-venv python3-gi python3-pil gir1.2-gtk-3.0 gcc libc6-dev make libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 fonts-liberation open-vm-tools-desktop gir1.2-gtksource-4 xdg-utils xfce4-appfinder light-locker \
+        papirus-icon-theme librsvg2-common firefox-esr network-manager network-manager-gnome xdg-user-dirs \
+        nodejs npm python3-pip python3-pytest g++ gdb cmake ninja-build pkg-config jq ripgrep openssh-client
+    chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl gnupg
+    install -d "$root/etc/apt/keyrings" "$root/etc/apt/sources.list.d"
+    chroot "$root" curl -fsSL --retry 3 https://packages.microsoft.com/keys/microsoft.asc |
+        gpg --batch --yes --dearmor -o "$root/etc/apt/keyrings/microsoft-vscode.gpg"
+    chmod 0644 "$root/etc/apt/keyrings/microsoft-vscode.gpg"
+    cat > "$root/etc/apt/sources.list.d/vscode.sources" <<'VSCODE'
+Types: deb
+URIs: https://packages.microsoft.com/repos/code
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/microsoft-vscode.gpg
+VSCODE
+    printf 'code code/add-microsoft-repo boolean false\n' | chroot "$root" debconf-set-selections
+    chroot "$root" apt-get -o Acquire::Retries=3 update
+    chroot "$root" env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends code
     chroot "$root" apt-get clean
     install -d "$root/etc/NetworkManager/conf.d"
     printf '[main]\ndns=default\nrc-manager=file\n' > "$root/etc/NetworkManager/conf.d/20-tiva-dns.conf"
@@ -172,6 +189,7 @@ Categories=Development;
 AUTOSTART
     cp "$root/etc/xdg/autostart/tiva-welcome.desktop" "$root/usr/share/applications/tiva-welcome.desktop"
 
+    rm -f "$root/etc/xdg/autostart/tiva-welcome.desktop"
     export LC_ALL=C
     printf 'LANG=C.UTF-8\nLANGUAGE=en\n' > "$root/etc/default/locale"
     printf 'developer:tiva\n' | chroot "$root" chpasswd
@@ -421,7 +439,7 @@ CODE
             printf '%s=firefox-esr.desktop\n' "$mime"
         done
         for mime in text/plain text/x-python text/x-csrc text/x-c++src text/x-shellscript text/javascript application/json; do
-            printf '%s=tiva-code.desktop\n' "$mime"
+            printf '%s=tiva-vscode.desktop\n' "$mime"
         done
     } > "$user_config/mimeapps.list"
     printf '[Settings]\ngtk-icon-theme-name=Papirus-Dark\n' > "$user_config/gtk-3.0/settings.ini"
@@ -459,6 +477,7 @@ TERMCONF
 import sys,time,subprocess
 sys.path.insert(0,"/usr/local/share/tiva")
 from studio import wallpaper
+subprocess.run(["xfconf-query","-c","xfce4-desktop","-p","/desktop-icons/style","-n","-t","int","-s","0"])
 subprocess.run(["xfconf-query","-c","xfwm4","-p","/general/use_compositing","-n","-t","bool","-s","true"])
 for attempt in range(5):
     try:
@@ -468,22 +487,235 @@ for attempt in range(5):
 BACKDROP
     chmod 755 "$root/usr/local/bin/tiva-backdrop"
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=TivaFunmig Appearance' 'Exec=tiva-backdrop' 'OnlyShowIn=XFCE;' > "$root/etc/xdg/autostart/tiva-backdrop.desktop"
-    panel="$root/etc/xdg/xfce4/panel/default.xml"
-    sed -i -e 's/xfce4-web-browser.desktop/tiva-welcome.desktop/g' -e 's/xfce4-appfinder.desktop/tiva-code.desktop/g' -e 's/org.xfce.mousepad.desktop/tiva-code.desktop/g' "$panel"
-    chroot "$root" python3 - <<'DOCK'
-import xml.etree.ElementTree as ET
-path="/etc/xdg/xfce4/panel/default.xml"
-tree=ET.parse(path)
-plugins=tree.find("./property[@name='plugins']")
-ids=tree.find(".//property[@name='panel-2']/property[@name='plugin-ids']")
-if plugins.find(".//value[@value='firefox-esr.desktop']") is None:
-    number=max(int(p.get("name").split("-")[-1]) for p in plugins if p.get("name","").startswith("plugin-"))+1
-    launcher=ET.SubElement(plugins,"property",name=f"plugin-{number}",type="string",value="launcher")
-    items=ET.SubElement(launcher,"property",name="items",type="array")
-    ET.SubElement(items,"value",type="string",value="firefox-esr.desktop")
-    ids.insert(2,ET.Element("value",type="int",value=str(number)))
-tree.write(path,encoding="utf-8",xml_declaration=True)
-DOCK
+    cat > "$root/usr/local/bin/tiva-shell" <<'TIVASHELL'
+#!/usr/bin/env python3
+import subprocess
+import sys
+import gi
+gi.require_version("Gtk","3.0")
+from gi.repository import Gtk,Gio,Gdk
+
+ACTIONS = [
+    ("Lock screen", ["xflock4"]),
+    ("Sign out", ["xfce4-session-logout","--logout"]),
+    ("Restart", ["xfce4-session-logout","--reboot"]),
+    ("Shut down", ["xfce4-session-logout","--halt"]),
+]
+
+def power(window, title, command):
+    if title != "Lock screen":
+        dialog = Gtk.MessageDialog(transient_for=window, modal=True, text=title+"?",
+                                   secondary_text="Save your work before continuing.")
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, title, Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        accepted = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if not accepted:
+            return
+    subprocess.Popen(command)
+    window.destroy()
+
+def button(text, command):
+    item = Gtk.Button(label=text)
+    item.connect("clicked", lambda _: power(window,text,command))
+    return item
+
+window = Gtk.Window(title="TivaFunmig")
+window.set_position(Gtk.WindowPosition.CENTER)
+header = Gtk.HeaderBar(show_close_button=True)
+window.set_titlebar(header)
+window.set_default_size(550,410 if len(sys.argv)==1 else 250)
+window.set_border_width(22)
+window.connect("destroy",Gtk.main_quit)
+window.connect("key-press-event",lambda w,e: (w.destroy() or True) if e.keyval==Gdk.KEY_Escape else False)
+sheet = Gtk.CssProvider()
+sheet.load_from_data(b"""
+window { background:#142033; color:#edf8fd; }
+entry { background:#23334b; color:#f4fbff; border:1px solid #629b99; border-radius:10px; padding:8px; }
+list { background:#19283d; color:#edf8fd; }
+row { padding:8px; }
+row:selected, button:hover { background:#305659; color:white; }
+button { background-image:none; background-color:#243b4d; color:#edf8fd; border-radius:8px; padding:8px; }
+""")
+Gtk.StyleContext.add_provider_for_screen(window.get_screen(),sheet,Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=11)
+window.add(page)
+if len(sys.argv)>1:
+    header.set_title("Session & power")
+    for title,command in ACTIONS:
+        page.pack_start(button(title,command),False,False,0)
+else:
+    header.set_title("Search apps")
+    entry = Gtk.SearchEntry(placeholder_text="Find an app…")
+    page.pack_start(entry,False,False,0)
+    results = Gtk.ListBox()
+    results.set_activate_on_single_click(True)
+    scroll = Gtk.ScrolledWindow()
+    scroll.add(results)
+    page.pack_start(scroll,True,True,0)
+    apps = sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),
+                  key=lambda app:app.get_display_name().casefold())
+    def refresh(*_):
+        for row in results.get_children():
+            results.remove(row)
+        terms=entry.get_text().casefold().split()
+        for app in apps:
+            name=app.get_display_name()
+            if not all(term in (name+" "+(app.get_description() or "")).casefold() for term in terms):
+                continue
+            row=Gtk.ListBoxRow()
+            row.app=app
+            line=Gtk.Box(spacing=12)
+            icon=app.get_icon() or Gio.ThemedIcon.new("application-x-executable")
+            line.pack_start(Gtk.Image.new_from_gicon(icon,Gtk.IconSize.LARGE_TOOLBAR),False,False,0)
+            line.pack_start(Gtk.Label(label=name,xalign=0),True,True,0)
+            row.add(line)
+            results.add(row)
+        if not results.get_children():
+            row=Gtk.ListBoxRow(activatable=False,selectable=False)
+            row.add(Gtk.Label(label="No apps found",xalign=0))
+            results.add(row)
+        results.show_all()
+        results.select_row(results.get_row_at_index(0))
+    def launch(_,row):
+        if row and hasattr(row,"app"):
+            try:
+                row.app.launch([],None)
+            except Exception as error:
+                dialog=Gtk.MessageDialog(transient_for=window,modal=True,text=str(error),buttons=Gtk.ButtonsType.CLOSE)
+                dialog.run()
+                dialog.destroy()
+                return
+            window.destroy()
+    results.connect("row-activated",launch)
+    entry.connect("search-changed",refresh)
+    entry.connect("activate",lambda _:launch(results,results.get_selected_row()))
+    refresh()
+    window.set_focus(entry)
+window.show_all()
+Gtk.main()
+TIVASHELL
+    chmod 0755 "$root/usr/local/bin/tiva-shell"
+    chroot "$root" python3 -m py_compile /usr/local/bin/tiva-shell
+    chroot "$root" python3 - <<'TASKBAR'
+from pathlib import Path
+import xml.etree.ElementTree as X
+
+config = Path("/etc/xdg/xfce4")
+applications = Path("/usr/share/applications")
+for name, label, icon, command in [
+    ("vscode","Visual Studio Code","vscode","code %F"),
+    ("search","Search apps","system-search","tiva-shell"),
+    ("power","Session & Power","system-shutdown","tiva-shell power"),
+    ("files","Projects","folder","thunar /home/developer/Projects"),
+    ("terminal","Tiva Terminal","utilities-terminal","tiva-terminal"),
+]:
+    (applications / f"tiva-{name}.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName={label}\nIcon={icon}\nExec={command}\nCategories=Utility;\n"
+    )
+
+panel = X.Element("channel",name="xfce4-panel",version="1.0")
+def prop(parent,name,kind,value=None):
+    return X.SubElement(parent,"property",{"name":name,"type":kind,**({"value":str(value)} if value is not None else {})})
+def array(parent,name,kind,values):
+    target=prop(parent,name,"array")
+    for value in values:
+        X.SubElement(target,"value",type=kind,value=str(value))
+    return target
+
+prop(panel,"configver","int",2)
+panels=array(panel,"panels","int",[1])
+bar=prop(panels,"panel-1","empty")
+for name,kind,value in [("position","string","p=8;x=0;y=0"),("position-locked","bool","true"),
+                        ("length","uint",100),("size","uint",50),("icon-size","uint",26)]:
+    prop(bar,name,kind,value)
+entries=[("launcher","tiva-search.desktop"),("launcher","tiva-welcome.desktop"),
+         ("launcher","tiva-vscode.desktop"),("launcher","firefox-esr.desktop"),
+         ("launcher","tiva-files.desktop"),("launcher","tiva-terminal.desktop"),
+         ("tasklist",None),("separator",None),("systray",None),("clock",None),
+         ("launcher","tiva-power.desktop")]
+array(bar,"plugin-ids","int",range(1,len(entries)+1))
+plugins=prop(panel,"plugins","empty")
+for number,(kind,desktop) in enumerate(entries,1):
+    plugin=prop(plugins,f"plugin-{number}","string",kind)
+    if desktop:
+        array(plugin,"items","string",[desktop])
+    if kind=="separator":
+        prop(plugin,"expand","bool","true")
+        prop(plugin,"style","uint",0)
+    if kind=="tasklist":
+        prop(plugin,"grouping","uint",1)
+X.ElementTree(panel).write(config/"panel/default.xml",encoding="utf-8",xml_declaration=True)
+channels=config/"xfconf/xfce-perchannel-xml"
+path=channels/"xfce4-keyboard-shortcuts.xml"
+channel=X.parse(path).getroot() if path.exists() else X.Element("channel",name="xfce4-keyboard-shortcuts",version="1.0")
+commands=channel.find("property[@name='commands']")
+if commands is None:
+    commands=prop(channel,"commands","empty")
+custom=commands.find("property[@name='custom']")
+if custom is None:
+    custom=prop(commands,"custom","empty")
+shortcut=custom.find("property[@name='<Super>space']")
+if shortcut is None:
+    shortcut=prop(custom,"<Super>space","string","tiva-shell")
+shortcut.set("value","tiva-shell")
+X.ElementTree(channel).write(path,encoding="utf-8",xml_declaration=True)
+TASKBAR
+    cat > "$root/usr/local/bin/tiva-agent" <<'AGENT'
+#!/usr/bin/env python3
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+STARTERS = {
+    "python": ("hello.py", 'print("Hello from Python!")\n'),
+    "node": ("hello.js", 'console.log("Hello from Node.js!");\n'),
+}
+PROJECTS = Path.home() / "Projects"
+
+def create(language, name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}", name):
+        raise ValueError("Use 1–60 letters, digits, hyphens or underscores for the project name.")
+    PROJECTS.mkdir(exist_ok=True)
+    project = PROJECTS / name
+    project.mkdir()
+    filename, source = STARTERS[language]
+    (project / filename).write_text(source, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True, timeout=20)
+    if language == "python":
+        subprocess.run([sys.executable, "-m", "venv", ".venv"], cwd=project, check=True, timeout=120)
+        venv = Path(".venv")
+        interpreter = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        command = [str((project / interpreter).resolve()), filename]
+    else:
+        (project / "package.json").write_text('{"private":true,"scripts":{"start":"node hello.js"}}\n', encoding="utf-8")
+        command = ["node", filename]
+    subprocess.run(command, cwd=project, check=True, timeout=20)
+    print(f"Verified {project}", flush=True)
+    return project
+
+def main():
+    parser = argparse.ArgumentParser(description="Create a local development project and verify its starter program.")
+    parser.add_argument("language", choices=(*STARTERS, "menu"))
+    parser.add_argument("name", nargs="?")
+    args = parser.parse_args()
+    try:
+        language = input("Language (python/node): ").strip().lower() if args.language == "menu" else args.language
+        if language not in STARTERS:
+            parser.error("Choose python or node.")
+        project = create(language, args.name or input("Project name: ").strip())
+        if args.language == "menu":
+            subprocess.run(["code", str(project)], check=True, timeout=20)
+    except (OSError, ValueError, EOFError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
+
+if __name__ == "__main__":
+    main()
+AGENT
+    chmod 0755 "$root/usr/local/bin/tiva-agent"
+    chroot "$root" python3 -m py_compile /usr/local/bin/tiva-agent
     cat > "$root/usr/local/bin/tiva-welcome" <<'WELCOME'
 #!/usr/bin/env python3
 import sys
@@ -531,7 +763,8 @@ class Studio(Gtk.Window):
         self.status.get_style_context().add_class("sub")
         main.pack_end(self.status,False,False,0)
         self.tiles("Workspace",[
-            ("Tiva Code","Edit your Python project","text-editor",["tiva-code",str(PROJECTS/"hello.py")]),
+            ("Visual Studio Code","Open your projects","vscode",["code",str(PROJECTS)]),
+            ("Tiva Agent","Create and verify a starter project","applications-development",["xfce4-terminal","--hold","--execute","tiva-agent","menu"]),
             ("Terminal","Open a project shell","utilities-terminal",["tiva-terminal"]),
             ("Projects","Browse your files","folder",["thunar",str(PROJECTS)]),
             ("Firefox ESR","Browse the web","firefox-esr",["firefox-esr"]),
@@ -841,7 +1074,7 @@ FILES
         cp -- image/bzImage image/initramfs.cpio.gz "$stage/tree/boot/"
         output=TivaFunmig.iso
         if [[ $1 == desktop ]]; then
-            require_tools sudo debootstrap mksquashfs
+            require_tools sudo debootstrap mksquashfs gpg
             {
                 declare -f write_cli prepare_desktop
                 printf '%s\n' 'set -euo pipefail' 'prepare_desktop "$1"'

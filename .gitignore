@@ -6,3 +6,5 @@
 *.vmdk
 *.jpg
 *.png
+/vm-developer/
+/vm-studio/
